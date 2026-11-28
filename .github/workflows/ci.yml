@@ -1,1 +1,196 @@
 
+name: CICD workflow for the infrastructure
+
+on:
+    push: 
+        branches: [main]
+    pull_request:
+
+concurrency:
+    group: ci-${{ github.ref }}
+    cancel-in-progress: true
+
+permissions:
+    contents: read
+
+jobs:
+    # 1st job (Unit testing Job)
+    unit-tests:
+        name: Unit test job for the code base
+        runs-on: ubuntu-latest
+
+        steps:
+            -   name: Check-out Code
+                uses: actions/checkout@v7
+                with:
+                    fetch-depth: 0
+
+            -   name: setup python
+                uses: actions/setup-python@v7
+                with:
+                    python-version: '3.14'
+
+            -   name: setup uv
+                uses: astral-sh/setup-uv@v10.4.0
+
+            -   name: install dependencies
+                run: uv sync --frozen
+
+                # No database is needed: tests/conftest.py supplies dummy settings
+            -   name: Run unit tests
+                run: uv run --frozen pytest tests/unit
+
+    # 2nd Job (Integration Testing Job)
+    integration-tests:
+        name: integration test for the code base
+        runs-on: ubuntu-latest
+        needs: unit-tests
+
+        env:
+            RUN_INTEGRATION_TESTS: "1"
+            DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/test_db
+            DATABASE_SSL: "false"
+            SECRET_KEY: ci-only-not-a-real-secret
+            ALGORITHM: HS256
+            ACCESS_TOKEN_EXPIRE_MINUTES: "60"
+
+        services:
+            postgres:
+                # Docker Hub image
+                image: postgres:17
+                # Provide the password for postgres
+                env:
+                    POSTGRES_USER: postgres
+                    POSTGRES_PASSWORD: postgres
+                    POSTGRES_DB: test_db
+                    
+                options: >-
+                    --health-cmd pg_isready
+                    --health-interval 10s
+                    --health-timeout 5s
+                    --health-retries 5
+                ports:
+                    - 5432:5432
+
+        steps:
+            -   name: check out code
+                uses: actions/checkout@v7
+
+            -   name: setup python
+                uses: actions/setup-python@v7
+                with:
+                    python-version: '3.14' 
+
+            -   name: setup uv
+                uses: astral-sh/setup-uv@v10.4.0
+
+            -   name: install dependencies
+                run: uv sync --frozen
+
+            -   name: apply migrations
+                run: uv run --frozen python -m app.migrate
+
+            -   name: run integration tests
+                run: uv run --frozen pytest tests/integration
+
+
+    # 3rd Job (Static Analysis and Security Testing Job)
+    sast:
+        name: Static Analysis and security test
+        runs-on: ubuntu-latest
+        needs: integration-tests
+
+        steps:
+            - name: checkout code
+              uses: actions/checkout@v7
+              with:
+                fetch-depth: 0
+
+            - name: setup sonarqube cloud
+              uses: SonarSource/sonarqube-scan-action@v8
+              env:
+                SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+              with:
+                args: >
+                    -Dsonar.organization=${{ vars.organization }}
+                    -Dsonar.projectKey=${{ vars.project }}
+
+    # 4th Job (Build and Tag Images Job)
+    build-tag-images:
+        name: build and tag docker images
+        runs-on: ubuntu-latest
+        needs: sast
+
+        strategy:
+            matrix:
+                include:
+                    - name: api
+                      image_name: ${{ vars.API_IMAGE }}
+                      context: .
+                      build-args: ""
+                    - name: web
+                      image_name: ${{ vars.WEB_IMAGE }}
+                      context: "./frontend"
+                      # build args exist when creating the web Dockerfile so the api can connect in the same browser with /api/*
+                      build-args: NEXT_PUBLIC_API_URL=${{ vars.NEXT_PUBLIC_API_URL }}
+
+        steps:
+            - name: checkout code
+              uses: actions/checkout@v7
+
+            - name: install docker buildx
+              uses: docker/setup-buildx-action@v4
+
+            - name: Login to Docker Hub
+              if: github.event_name != 'pull_request'
+              uses: docker/login-action@v4
+              with:
+                username: ${{ vars.DOCKERHUB_USERNAME }}
+                password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+            - name: build and tag the ${{ matrix.name }} docker image
+              uses: docker/build-push-action@v7
+              with:
+                context: ${{ matrix.context}}
+                push: false
+                load: true
+                build-args: ${{ matrix.build-args }}
+                tags: |
+                    ${{ vars.DOCKERHUB_USERNAME }}/${{ matrix.image_name }}:${{ github.sha}}
+                    ${{ vars.DOCKERHUB_USERNAME }}/${{ matrix.image_name }}:latest
+
+            - name: Scanning the already built images
+              uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  #v0.36.0
+              with:
+                image-ref: '${{ vars.DOCKERHUB_USERNAME }}/${{ matrix.image_name }}:${{ github.sha}}'
+                format: 'table'
+                exit-code: '1'
+                ignore-unfixed: true
+                vuln-type: 'os,library'
+                severity: 'CRITICAL,HIGH'
+
+            - name: Push the scanned images
+              if: github.event_name != 'pull_request'
+              run: |
+                docker push 'docker.io/${{ vars.DOCKERHUB_USERNAME }}/${{ matrix.image_name }}:${{ github.sha}}'
+                docker push 'docker.io/${{ vars.DOCKERHUB_USERNAME }}/${{ matrix.image_name }}:latest'
+
+    # 5th Job (Notification Job)
+    notify-team:
+        name: Send a notification to the teams
+        runs-on: ubuntu-latest
+        needs: [unit-tests, integration-tests, sast, build-tag-images]
+        if: always()
+
+        steps:
+            - name: Send GitHub Action data to a Slack workflow
+              uses: slackapi/slack-github-action@v4.1.0
+              with:
+                webhook: ${{ secrets.SLACK_WEBHOOK_URL }}
+                webhook-type: webhook-trigger
+                payload: | 
+                    build_status: ${{ needs.build-tag-images.result }}
+                    tests_status: ${{ needs.unit-tests.result }}
+                    integration_status: ${{ needs.integration-tests.result }}
+                    sast_status: ${{ needs.sast.result }}
+
