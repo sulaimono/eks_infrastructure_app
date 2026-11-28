@@ -6,7 +6,10 @@ ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy
 
 # Install dependencies first so Docker can reuse this layer when only code changes
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev --no-install-project
+# The app runs from /app/.venv, so the base image's pip and setuptools are never
+# used. Removing them drops the vulnerable copies Trivy flags (msgpack, urllib3, setuptools).
+RUN uv sync --frozen --no-dev --no-install-project \
+    && pip uninstall -y pip setuptools
 
 COPY app ./app
 COPY alembic ./alembic
