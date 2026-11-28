@@ -38,7 +38,7 @@ jobs:
 
                 # No database is needed: tests/conftest.py supplies dummy settings
             -   name: Run unit tests
-                run: uv run --frozen pytest tests/unit
+                run: uv run --frozen pytest tests/unit -v
 
     # 2nd Job (Integration Testing Job)
     integration-tests:
@@ -91,8 +91,16 @@ jobs:
                 run: uv run --frozen python -m app.migrate
 
             -   name: run integration tests
-                run: uv run --frozen pytest tests/integration
+                run: |
+                    uv run --frozen --no-build pytest tests/unit --cov=app
+                    uv run --frozen --no-build pytest tests/integration --cov=app --cov-append --cov-report=xml
 
+            -   name: Save tests coverage
+                id: coverage
+                uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+                with:
+                    name: coverage
+                    path: coverage.xml
 
     # 3rd Job (Static Analysis and Security Testing Job)
     sast:
@@ -101,19 +109,33 @@ jobs:
         needs: integration-tests
 
         steps:
-            - name: checkout code
-              uses: actions/checkout@v7
-              with:
-                fetch-depth: 0
+            -   name: checkout code
+                uses: actions/checkout@v7
+                with:
+                    fetch-depth: 0
 
-            - name: setup sonarqube cloud
-              uses: SonarSource/sonarqube-scan-action@v8
-              env:
-                SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-              with:
-                args: >
-                    -Dsonar.organization=${{ vars.organization }}
-                    -Dsonar.projectKey=${{ vars.project }}
+            -   name: Download coverage.xml uploaded from the integration job
+                id: d-artifact
+                uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+                with:
+                    name: coverage
+
+            -   name: setup sonarqube cloud
+                uses: SonarSource/sonarqube-scan-action@v8
+                env:
+                    SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+                with:
+                    args: >
+                        -Dsonar.organization=${{ vars.organization }}
+                        -Dsonar.projectKey=${{ vars.project }}
+                        -Dsonar.python.coverage.reportPaths=coverage.xml
+                        -Dsonar.qualitygate.wait=true
+                        -Dsonar.sources=app
+                        -Dsonar.tests=tests
+                        -Dsonar.python.version=3.14
+                        -Dsonar.sources=app,frontend
+                        -Dsonar.coverage.exclusions=frontend/**
+
 
     # 4th Job (Build and Tag Images Job)
     build-tag-images:
@@ -124,56 +146,56 @@ jobs:
         strategy:
             matrix:
                 include:
-                    - name: api
-                      image_name: ${{ vars.API_IMAGE }}
-                      context: .
-                      build-args: ""
-                    - name: web
-                      image_name: ${{ vars.WEB_IMAGE }}
-                      context: "./frontend"
-                      # build args exist when creating the web Dockerfile so the api can connect in the same browser with /api/*
-                      build-args: NEXT_PUBLIC_API_URL=${{ vars.NEXT_PUBLIC_API_URL }}
+                    -   name: api
+                        image_name: ${{ vars.API_IMAGE }}
+                        context: .
+                        build-args: ""
+                    -   name: web
+                        image_name: ${{ vars.WEB_IMAGE }}
+                        context: "./frontend"
+                        # build args exist when creating the web Dockerfile so the api can connect in the same browser with /api/*
+                        build-args: NEXT_PUBLIC_API_URL=${{ vars.NEXT_PUBLIC_API_URL }}
 
         steps:
-            - name: checkout code
-              uses: actions/checkout@v7
+            -   name: checkout code
+                uses: actions/checkout@v7
 
-            - name: install docker buildx
-              uses: docker/setup-buildx-action@v4
+            -   name: install docker buildx
+                uses: docker/setup-buildx-action@v4
 
-            - name: Login to Docker Hub
-              if: github.event_name != 'pull_request'
-              uses: docker/login-action@v4
-              with:
-                username: ${{ vars.DOCKERHUB_USERNAME }}
-                password: ${{ secrets.DOCKERHUB_TOKEN }}
+            -   name: Login to Docker Hub
+                if: github.event_name != 'pull_request'
+                uses: docker/login-action@v4
+                with:
+                    username: ${{ vars.DOCKERHUB_USERNAME }}
+                    password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-            - name: build and tag the ${{ matrix.name }} docker image
-              uses: docker/build-push-action@v7
-              with:
-                context: ${{ matrix.context}}
-                push: false
-                load: true
-                build-args: ${{ matrix.build-args }}
-                tags: |
-                    ${{ vars.DOCKERHUB_USERNAME }}/${{ matrix.image_name }}:${{ github.sha}}
-                    ${{ vars.DOCKERHUB_USERNAME }}/${{ matrix.image_name }}:latest
+            -   name: build and tag the ${{ matrix.name }} docker image
+                uses: docker/build-push-action@v7
+                with:
+                    context: ${{ matrix.context}}
+                    push: false
+                    load: true
+                    build-args: ${{ matrix.build-args }}
+                    tags: |
+                        ${{ vars.DOCKERHUB_USERNAME }}/${{ matrix.image_name }}:${{ github.sha}}
+                        ${{ vars.DOCKERHUB_USERNAME }}/${{ matrix.image_name }}:latest
 
-            - name: Scanning the already built images
-              uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  #v0.36.0
-              with:
-                image-ref: '${{ vars.DOCKERHUB_USERNAME }}/${{ matrix.image_name }}:${{ github.sha}}'
-                format: 'table'
-                exit-code: '1'
-                ignore-unfixed: true
-                vuln-type: 'os,library'
-                severity: 'CRITICAL,HIGH'
+            -   name: Scanning the already built images
+                uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  #v0.36.0
+                with:
+                    image-ref: '${{ vars.DOCKERHUB_USERNAME }}/${{ matrix.image_name }}:${{ github.sha}}'
+                    format: 'table'
+                    exit-code: '1'
+                    ignore-unfixed: true
+                    vuln-type: 'os,library'
+                    severity: 'CRITICAL,HIGH'
 
-            - name: Push the scanned images
-              if: github.event_name != 'pull_request'
-              run: |
-                docker push 'docker.io/${{ vars.DOCKERHUB_USERNAME }}/${{ matrix.image_name }}:${{ github.sha}}'
-                docker push 'docker.io/${{ vars.DOCKERHUB_USERNAME }}/${{ matrix.image_name }}:latest'
+            -   name: Push the scanned images
+                if: github.event_name != 'pull_request'
+                run: |
+                    docker push 'docker.io/${{ vars.DOCKERHUB_USERNAME }}/${{ matrix.image_name }}:${{ github.sha}}'
+                    docker push 'docker.io/${{ vars.DOCKERHUB_USERNAME }}/${{ matrix.image_name }}:latest'
 
     # 5th Job (Notification Job)
     notify-team:
@@ -183,14 +205,14 @@ jobs:
         if: always()
 
         steps:
-            - name: Send GitHub Action data to a Slack workflow
-              uses: slackapi/slack-github-action@v4.1.0
-              with:
-                webhook: ${{ secrets.SLACK_WEBHOOK_URL }}
-                webhook-type: webhook-trigger
-                payload: | 
-                    build_status: ${{ needs.build-tag-images.result }}
-                    tests_status: ${{ needs.unit-tests.result }}
-                    integration_status: ${{ needs.integration-tests.result }}
-                    sast_status: ${{ needs.sast.result }}
+            -   name: Send GitHub Action data to a Slack workflow
+                uses: slackapi/slack-github-action@v4.1.0
+                with:
+                    webhook: ${{ secrets.SLACK_WEBHOOK_URL }}
+                    webhook-type: webhook-trigger
+                    payload: | 
+                        build_status: ${{ needs.build-tag-images.result }}
+                        tests_status: ${{ needs.unit-tests.result }}
+                        integration_status: ${{ needs.integration-tests.result }}
+                        sast_status: ${{ needs.sast.result }}
 
