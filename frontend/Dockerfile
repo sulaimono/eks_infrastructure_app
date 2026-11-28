@@ -14,6 +14,12 @@ ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
 RUN npm run build
 
 FROM node:22-alpine AS run
+# Apply Alpine security fixes, and remove npm/npx/corepack: the container only
+# runs `node server.js`, and npm's bundled packages (brace-expansion, picomatch,
+# ip-address, pacote, sigstore) are what Trivy flags in the base image.
+RUN apk upgrade --no-cache \
+    && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+              /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
 WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=build /app/.next/standalone ./
