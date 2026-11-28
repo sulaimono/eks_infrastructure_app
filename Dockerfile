@@ -1,8 +1,15 @@
 FROM python:3.14-slim
+
+# Apply Debian security fixes the base image doesn't include yet (e.g. libzstd1)
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY --from=ghcr.io/astral-sh/uv:0.8.0 /uv /bin/uv
 
 WORKDIR /app
-ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy
+# UV_NO_CACHE keeps uv's download cache (/root/.cache/uv) out of the image
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_NO_CACHE=1
 
 # Install dependencies first so Docker can reuse this layer when only code changes
 COPY pyproject.toml uv.lock ./
