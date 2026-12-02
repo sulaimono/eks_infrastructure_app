@@ -7,3 +7,4 @@ An end-to-end Last-Mile Logistics and SLA Tracking System.
 - **Database Driver:** asyncpg
 - **Security:** Argon2, JWT
 - **Tooling:** uv
+Yes
