@@ -197,6 +197,38 @@ jobs:
                     docker push 'docker.io/${{ vars.DOCKERHUB_USERNAME }}/${{ matrix.image_name }}:${{ github.sha}}'
                     docker push 'docker.io/${{ vars.DOCKERHUB_USERNAME }}/${{ matrix.image_name }}:latest'
 
+    update-gitops:
+        name: Bump image tags in gitops repo
+        runs-on: ubuntu-latest
+        needs: build-tag-images
+        if: github.event_name != 'pull_request'
+
+        steps:
+            -   name: checkout gitops repo
+                uses: actions/checkout@v7
+                with:
+                    repository: sulaimono/gitops-realmile
+                    ssh-key: ${{ secrets.GITOPS_DEPLOY_KEY }}   # deploy key WITH write access
+                    path: gitops
+
+            -   name: set image tags
+                working-directory: gitops
+                env:
+                    API: docker.io/${{ vars.DOCKERHUB_USERNAME }}/${{ vars.API_IMAGE }}:${{ github.sha }}
+                    WEB: docker.io/${{ vars.DOCKERHUB_USERNAME }}/${{ vars.WEB_IMAGE }}:${{ github.sha }}
+                run: |
+                    yq -i '(select(.kind == "Deployment") | .spec.template.spec.containers[] | select(.name == "api") | .image) = strenv(API)' api.yaml
+                    yq -i '(select(.kind == "Deployment") | .spec.template.spec.containers[] | select(.name == "web") | .image) = strenv(WEB)' frontend.yaml
+
+            -   name: commit and push
+                working-directory: gitops
+                run: |
+                    git config user.name  "github-actions[bot]"
+                    git config user.email "github-actions[bot]@users.noreply.github.com"
+                    git diff --quiet && { echo "No change"; exit 0; }
+                    git commit -am "deploy: images ${GITHUB_SHA::7}"
+                    git pull --rebase && git push
+
     # 5th Job (Notification Job)
     notify-team:
         name: Send a notification to the teams
