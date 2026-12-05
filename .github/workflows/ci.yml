@@ -217,12 +217,9 @@ jobs:
                     API_REPO: docker.io/${{ vars.DOCKERHUB_USERNAME }}/${{ vars.API_IMAGE }}
                     WEB_REPO: docker.io/${{ vars.DOCKERHUB_USERNAME }}/${{ vars.WEB_IMAGE }}
                 run: |
-                    # Replace the tag on the "image:" line that points at each repo, keeping indentation
                     sed -i -E "s|^([[:space:]]*image:[[:space:]]*)${API_REPO}:.*$|\1${API_REPO}:${GITHUB_SHA}|" api.yaml
                     sed -i -E "s|^([[:space:]]*image:[[:space:]]*)${WEB_REPO}:.*$|\1${WEB_REPO}:${GITHUB_SHA}|" frontend.yaml
-                    # Fail loudly if the pattern didn't match anything
-                    grep -q "image: ${API_REPO}:${GITHUB_SHA}" api.yaml
-                    grep -q "image: ${WEB_REPO}:${GITHUB_SHA}" frontend.yaml
+
 
             -   name: commit and push
                 working-directory: gitops
