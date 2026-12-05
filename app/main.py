@@ -5,6 +5,7 @@ from sqlalchemy import text
 from app.core.config import settings
 from app.db.session import engine
 from app.api.routes import auth, partners, users, parcels, dashboard
+from prometheus_fastapi_instrumentator import Instrumentator
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
@@ -25,6 +26,10 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+Instrumentator(
+    excluded_handlers=["/health", "/metrics"],
+).instrument(app).expose(app, include_in_schema=False)
 
 @app.get("/")
 async def root():
